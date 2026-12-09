@@ -350,6 +350,8 @@
       padding: 2px;
       border-bottom: 1px solid #e2e8f0;
       user-select: none;
+      overflow-x: auto;
+      gap: 2px;
     }
     .tab-btn {
       flex: 1;
@@ -367,6 +369,7 @@
       align-items: center;
       justify-content: center;
       gap: 4px;
+      white-space: nowrap;
     }
     .tab-btn.active {
       background: #ffffff;
@@ -753,7 +756,7 @@
 
     <!-- Segmented Tab Switcher Hook -->
     <div class="tab-bar">
-      <button id="tab-btn-scanner" class="tab-btn active">⚡ Scanner</button>
+      <button id="tab-btn-scanner" class="tab-btn active" data-target="tab-content-scanner">⚡ Scanner</button>
     </div>
 
     <div class="body" id="panel-body">
@@ -923,6 +926,25 @@
   const toggleHotkeyInput = shadowRoot.getElementById('toggle-hotkey-input');
   const startHotkeyInput = shadowRoot.getElementById('start-hotkey-input');
   const delayInput = shadowRoot.getElementById('delay-input');
+
+  // Delegated Tab Switcher for Scanner + Dynamically Mounted Tabs
+  const tabBar = shadowRoot.querySelector('.tab-bar');
+  if (tabBar) {
+    tabBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab-btn');
+      if (!btn) return;
+
+      const targetId = btn.dataset.target || btn.id.replace('tab-btn-', 'tab-content-');
+      const targetContent = shadowRoot.getElementById(targetId);
+      if (!targetContent) return;
+
+      shadowRoot.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      shadowRoot.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden-tab'));
+
+      btn.classList.add('active');
+      targetContent.classList.remove('hidden-tab');
+    });
+  }
 
   setTimeout(checkForUpdates, 2000);
 
@@ -1361,16 +1383,41 @@
     });
   }
 
+  // Expose core scanner helpers for external tab modules (runsheet_closing.js, etc.)
+  window.KOT_ScanDeckCore = {
+    shadowRoot,
+    panel,
+    panelBody,
+    barcodeInput,
+    simulateHardwareScan,
+    processAndFilterQueue,
+    getScanDelay: () => scanDelay,
+    isPrcAutomationEnabled: () => enablePrcAutomation,
+    loadToScannerInput: (tidsArray, autoSwitchTab = false) => {
+      barcodeInput.value = Array.isArray(tidsArray) ? tidsArray.join('\n') : String(tidsArray || '');
+      processAndFilterQueue();
+      panel.classList.remove('panel-hidden');
+      panelBody.classList.remove('minimized');
+      if (autoSwitchTab) {
+        shadowRoot.getElementById('tab-btn-scanner')?.click();
+      }
+    }
+  };
+
   // ---------------------------------------------------------------------------
-  // 8. Connect External Auto-Runsheet Engine Module (runsheet.js) & Auditor
+  // 8. Connect External Modules (runsheet.js, auditor.js, runsheet_closing.js)
   // ---------------------------------------------------------------------------
   if (window.KOT_RunsheetModule && typeof window.KOT_RunsheetModule.mount === 'function') {
     window.KOT_RunsheetModule.mount(shadowRoot);
   }
 
-  // Dispatch panel ready event so auditor.js attaches reliably
+  // Dispatch panel ready event so auditor.js attaches before Closing orders after it
   window.dispatchEvent(new CustomEvent('SCANDECK_PANEL_READY', {
-    detail: { shadowRoot }
+    detail: { shadowRoot, core: window.KOT_ScanDeckCore }
   }));
+
+  if (window.KOT_RunsheetClosingModule && typeof window.KOT_RunsheetClosingModule.mount === 'function') {
+    window.KOT_RunsheetClosingModule.mount(shadowRoot);
+  }
 
 })();

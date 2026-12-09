@@ -1,5 +1,6 @@
 // =============================================================================
-// KOT-ScanDeck: Licensed PRC Manual Scan Auditor & Per-Device Capture Control
+// KOT-ScanDeck: PRC Reconciliation (/shipments/pendingreco) Manual Scan Auditor
+// Active whenever the main ScanDeck popup panel is open (Any Tab Selected)
 // =============================================================================
 
 window.KOT_AuditorModule = (function () {
@@ -10,22 +11,6 @@ window.KOT_AuditorModule = (function () {
     targetPath: '/shipments/pendingreco'
   };
 
-  function getOrCreateDeviceId() {
-    let id = localStorage.getItem('kot_scandeck_device_id');
-    if (!id) {
-      const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-      const timePart = Date.now().toString(36).slice(-4).toUpperCase();
-      id = `KOT-${rand}-${timePart}`;
-      localStorage.setItem('kot_scandeck_device_id', id);
-    }
-    return id;
-  }
-
-  const DEVICE_ID = getOrCreateDeviceId();
-  let isDeviceLicensed = localStorage.getItem('kot_device_approved_cache') === 'true';
-  let isAuditorCaptureEnabled = localStorage.getItem('kot_device_auditor_cache') !== 'false';
-  let deviceLabel = localStorage.getItem('kot_device_label_cache') || 'Unassigned PC';
-
   let auditorTargetSet = new Set();
   let auditorFoundSet = new Set();
   let globalRemoteAlarmActive = true;
@@ -33,24 +18,9 @@ window.KOT_AuditorModule = (function () {
   let currentShadowRoot = null;
   let syncTimer = null;
 
-  let bufferedInputTid = '';
-  let lastLoggedTid = '';
-  let lastLoggedTime = 0;
-
-  window._kotIsDeviceLicensed = isDeviceLicensed;
-  window._kotDeviceId = DEVICE_ID;
-
   // ---------------------------------------------------------------------------
-  // GUARDS
+  // GUARD 1: Check if the Main ScanDeck Extension Popup Menu is Open (Any Tab)
   // ---------------------------------------------------------------------------
-  function checkLicenseAllowed() {
-    return isDeviceLicensed === true;
-  }
-
-  function checkAuditorCaptureAllowed() {
-    return isDeviceLicensed === true && isAuditorCaptureEnabled === true;
-  }
-
   function isExtensionPanelVisible() {
     if (!currentShadowRoot) {
       const root = document.getElementById('barcode-injector-root');
@@ -58,6 +28,7 @@ window.KOT_AuditorModule = (function () {
     }
     if (!currentShadowRoot) return false;
     const panel = currentShadowRoot.getElementById('panel');
+    // Checks ONLY the outer popup panel — works whether Scanner, Runsheet, or Auditor tab is active
     return !!(panel && !panel.classList.contains('panel-hidden'));
   }
 
@@ -115,81 +86,8 @@ window.KOT_AuditorModule = (function () {
   // ---------------------------------------------------------------------------
   // 1. Verify Device License, Auditor Permission & Heartbeat
   // ---------------------------------------------------------------------------
-  async function syncDeviceLicenseAndTargets() {
+  async function fetchCloudData() {
     try {
-      const resDev = await fetch(
-        `${SUPABASE_CONFIG.url}/rest/v1/extension_devices?device_id=eq.${encodeURIComponent(DEVICE_ID)}&select=device_id,is_approved,auditor_enabled,label`,
-        {
-          headers: {
-            'apikey': SUPABASE_CONFIG.anonKey,
-            'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`
-          }
-        }
-      );
-
-      if (resDev.ok) {
-        const devRows = await resDev.json();
-        const nowIso = new Date().toISOString();
-
-        if (devRows.length === 0) {
-          await fetch(`${SUPABASE_CONFIG.url}/rest/v1/extension_devices`, {
-            method: 'POST',
-            headers: {
-              'apikey': SUPABASE_CONFIG.anonKey,
-              'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              device_id: DEVICE_ID,
-              label: 'New Workstation',
-              hostname: window.location.hostname || 'ERP-Browser',
-              platform: navigator.platform || 'Unknown OS',
-              user_agent: navigator.userAgent.slice(0, 100),
-              is_approved: false,
-              auditor_enabled: true,
-              last_seen_at: nowIso
-            })
-          });
-          isDeviceLicensed = false;
-          isAuditorCaptureEnabled = false;
-        } else {
-          const record = devRows[0];
-          isDeviceLicensed = record.is_approved === true;
-          isAuditorCaptureEnabled = record.auditor_enabled !== false;
-          deviceLabel = record.label || 'Workstation';
-
-          await fetch(
-            `${SUPABASE_CONFIG.url}/rest/v1/extension_devices?device_id=eq.${encodeURIComponent(DEVICE_ID)}`,
-            {
-              method: 'PATCH',
-              headers: {
-                'apikey': SUPABASE_CONFIG.anonKey,
-                'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`,
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({
-                last_seen_at: nowIso,
-                hostname: window.location.hostname || 'ERP-Browser'
-              })
-            }
-          );
-        }
-
-        localStorage.setItem('kot_device_approved_cache', String(isDeviceLicensed));
-        localStorage.setItem('kot_device_auditor_cache', String(isAuditorCaptureEnabled));
-        localStorage.setItem('kot_device_label_cache', deviceLabel);
-        window._kotIsDeviceLicensed = isDeviceLicensed;
-      }
-
-      applyLicenseLockUi();
-
-      // Only fetch targets if both extension license AND auditor capture are enabled for this PC
-      if (!checkAuditorCaptureAllowed()) {
-        auditorTargetSet.clear();
-        updateAuditorUi();
-        return;
-      }
-
       const resTargets = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/auditor_targets?select=tracking_id`, {
         headers: {
           'apikey': SUPABASE_CONFIG.anonKey,
@@ -220,74 +118,12 @@ window.KOT_AuditorModule = (function () {
     }
   }
 
-  syncDeviceLicenseAndTargets();
+  fetchCloudData();
   if (syncTimer) clearInterval(syncTimer);
-  syncTimer = setInterval(syncDeviceLicenseAndTargets, SUPABASE_CONFIG.pollIntervalMs);
+  syncTimer = setInterval(fetchCloudData, SUPABASE_CONFIG.pollIntervalMs);
 
   // ---------------------------------------------------------------------------
-  // 2. Lock / Unlock Extension UI Panel Based on License Permission
-  // ---------------------------------------------------------------------------
-  function applyLicenseLockUi() {
-    if (!currentShadowRoot) {
-      const root = document.getElementById('barcode-injector-root');
-      if (root && root.shadowRoot) currentShadowRoot = root.shadowRoot;
-    }
-    if (!currentShadowRoot) return;
-
-    const panelBody = currentShadowRoot.getElementById('panel-body');
-    if (!panelBody) return;
-
-    let lockOverlay = currentShadowRoot.getElementById('kot-license-lock-overlay');
-
-    if (!isDeviceLicensed) {
-      if (!lockOverlay) {
-        lockOverlay = document.createElement('div');
-        lockOverlay.id = 'kot-license-lock-overlay';
-        lockOverlay.style.cssText = `
-          position: absolute;
-          inset: 0;
-          background: rgba(15, 23, 42, 0.96);
-          color: #f8fafc;
-          z-index: 9999;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          text-align: center;
-          padding: 14px;
-          gap: 8px;
-        `;
-        lockOverlay.innerHTML = `
-          <div style="font-size:22px;">🔒</div>
-          <div style="font-size:11px; font-weight:800; color:#f87171; letter-spacing:0.3px;">SYSTEM NOT AUTHORIZED</div>
-          <div style="font-size:8.5px; color:#cbd5e1; line-height:1.4;">
-            This workstation does not have permission to use KOT-ScanDeck.
-          </div>
-          <div style="background:#1e293b; border:1px solid #334155; padding:5px 8px; border-radius:5px; font-family:monospace; font-size:9.5px; color:#38bdf8; user-select:all;">
-            ${DEVICE_ID}
-          </div>
-          <button id="kot-recheck-license-btn" style="margin-top:4px; background:#2563eb; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-size:8.5px; font-weight:700; cursor:pointer;">
-            🔄 Re-check License
-          </button>
-        `;
-        panelBody.appendChild(lockOverlay);
-
-        const recheckBtn = lockOverlay.querySelector('#kot-recheck-license-btn');
-        if (recheckBtn) {
-          recheckBtn.onclick = async () => {
-            recheckBtn.textContent = '⏳ Checking...';
-            await syncDeviceLicenseAndTargets();
-            recheckBtn.textContent = '🔄 Re-check License';
-          };
-        }
-      }
-    } else if (lockOverlay) {
-      lockOverlay.remove();
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // 3. High 3-Beep Piercing Alarm
+  // 2. High 3-Beep Piercing Alarm (Menu Open + /shipments/pendingreco + Cloud ON)
   // ---------------------------------------------------------------------------
   function playAuditorPiercingAlarm() {
     if (!checkAuditorCaptureAllowed()) return;
@@ -317,7 +153,7 @@ window.KOT_AuditorModule = (function () {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Log Scanned Shipments ONLY If This PC Has Auditor Capture Enabled
+  // 3. Log Scanned Shipment Details (TID, Is RTO, Scan Time) to Supabase
   // ---------------------------------------------------------------------------
   async function logManualScanToCloud(tid, isMissing, isRto, scanTimestamp) {
     if (!checkAuditorCaptureAllowed()) return;
@@ -366,59 +202,51 @@ window.KOT_AuditorModule = (function () {
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Hardware Scanner Interceptor (Works Across All Tabs When Capture Enabled)
+  // 4. Hardware Scanner Interceptor (Bound to /shipments/pendingreco + Open Menu)
   // ---------------------------------------------------------------------------
   function setupManualScanInterceptor() {
-    document.addEventListener('input', (e) => {
-      if (!checkAuditorCaptureAllowed()) return;
-      if (e.target && e.target.id === 'barcode-injector-root') return;
-      if (window._kotIsAutomatedScanningActive) return;
-
-      const target = e.target;
-      if (target && target.tagName === 'INPUT') {
-        const val = (target.value || '').trim().toUpperCase();
-        if (val.length >= 6) {
-          bufferedInputTid = val;
-        }
-      }
-    }, true);
-
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
-      if (!checkAuditorCaptureAllowed()) return;
+
+      // Guard 1: Main popup panel must be visible/open (regardless of active tab)
       if (!isExtensionPanelVisible()) return;
+
+      // Guard 2: URL must be /shipments/pendingreco
       if (!window.location.href.toLowerCase().includes(SUPABASE_CONFIG.targetPath)) return;
+
+      // Guard 3: Ignore automated bulk scanner injections
       if (window._kotIsAutomatedScanningActive) return;
 
-      let activeEl = document.activeElement;
-      if (!activeEl || activeEl.id === 'barcode-injector-root' || activeEl.tagName !== 'INPUT') {
-        activeEl = document.querySelector('input#enteredShipmentId, input[data-testid="enterShipment"], input[type="text"]');
-      }
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        (activeEl.id === 'enteredShipmentId' ||
+          activeEl.getAttribute('data-testid') === 'enterShipment' ||
+          activeEl.tagName === 'INPUT')
+      ) {
+        const scannedTid = (activeEl.value || '').trim().toUpperCase();
+        if (scannedTid.length >= 6) {
+          const exactScanTime = new Date().toISOString();
 
-      const rawVal = (activeEl && activeEl.value ? activeEl.value : bufferedInputTid || '').trim().toUpperCase();
-      bufferedInputTid = '';
+          // Wait 350ms for ERP DOM to render IS RTO / CPD details for the scanned shipment
+          setTimeout(() => {
+            if (!isExtensionPanelVisible()) return;
+            if (!isPrcPendingRecoActive()) return;
 
-      if (rawVal.length >= 6) {
-        const exactScanTime = new Date().toISOString();
+            const isMissing = auditorTargetSet.has(scannedTid);
+            const isRto = detectIsRtoOnScreen();
 
-        setTimeout(() => {
-          if (!checkAuditorCaptureAllowed()) return;
-          if (!isExtensionPanelVisible()) return;
-          if (!isPrcPendingRecoActive()) return;
+            logManualScanToCloud(scannedTid, isMissing, isRto, exactScanTime);
 
-          const isMissing = auditorTargetSet.has(rawVal);
-          const isRto = detectIsRtoOnScreen();
-
-          logManualScanToCloud(rawVal, isMissing, isRto, exactScanTime);
-
-          if (isMissing) {
-            auditorFoundSet.add(rawVal);
-            if (localAlarmEnabled) {
-              playAuditorPiercingAlarm();
+            if (isMissing) {
+              auditorFoundSet.add(scannedTid);
+              if (localAlarmEnabled) {
+                playAuditorPiercingAlarm();
+              }
+              updateAuditorUi();
             }
-            updateAuditorUi();
-          }
-        }, 350);
+          }, 350);
+        }
       }
     }, true);
   }
@@ -426,7 +254,7 @@ window.KOT_AuditorModule = (function () {
   setupManualScanInterceptor();
 
   // ---------------------------------------------------------------------------
-  // 6. DOM Mutation Observer
+  // 5. DOM Mutation Observer (Open Menu + /shipments/pendingreco Only)
   // ---------------------------------------------------------------------------
   function inspectPageForAuditedTids() {
     if (!checkAuditorCaptureAllowed()) return;
@@ -453,7 +281,7 @@ window.KOT_AuditorModule = (function () {
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 
   // ---------------------------------------------------------------------------
-  // 7. Mount into ScanDeck UI Tab (Unified 3-Tab Switcher)
+  // 6. Mount into ScanDeck UI Tab
   // ---------------------------------------------------------------------------
   function mount(shadowRoot) {
     if (!shadowRoot || shadowRoot.getElementById('tab-btn-auditor')) return;
@@ -485,9 +313,7 @@ window.KOT_AuditorModule = (function () {
             </label>
           </div>
         </div>
-        <div id="auditor-device-info" style="font-size:7.5px; color:#0e7490; font-family:monospace;">
-          ID: <b>${DEVICE_ID}</b> (${deviceLabel})
-        </div>
+        <p style="font-size:7.5px; color:#155e75; margin:0;">Active whenever menu is popped up on <b>/shipments/pendingreco</b> (any tab).</p>
       </div>
 
       <div>
@@ -512,35 +338,30 @@ window.KOT_AuditorModule = (function () {
     `;
     panelBody.appendChild(auditorContent);
 
-    function activateTabById(btnId) {
-      const targetContentId = btnId.replace('tab-btn-', 'tab-content-');
-      shadowRoot.querySelectorAll('.tab-btn').forEach((btn) => {
-        btn.classList.remove('active', 'rs-active');
-      });
-      shadowRoot.querySelectorAll('.tab-content').forEach((content) => {
-        content.classList.add('hidden-tab');
-      });
-
-      const activeBtn = shadowRoot.getElementById(btnId);
-      const activeContent = shadowRoot.getElementById(targetContentId);
-
-      if (activeBtn) {
-        activeBtn.classList.add('active');
-        if (btnId === 'tab-btn-runsheet') activeBtn.classList.add('rs-active');
-      }
-      if (activeContent) {
-        activeContent.classList.remove('hidden-tab');
-      }
+    function switchToTab(targetBtn, targetContent) {
+      const allButtons = shadowRoot.querySelectorAll('.tab-btn');
+      const allContents = shadowRoot.querySelectorAll('.tab-content');
+      allButtons.forEach((btn) => btn.classList.remove('active', 'rs-active'));
+      allContents.forEach((content) => content.classList.add('hidden-tab'));
+      targetBtn.classList.add('active');
+      targetContent.classList.remove('hidden-tab');
     }
 
-    if (!tabBar.dataset.unifiedTabsBound) {
-      tabBar.dataset.unifiedTabsBound = 'true';
-      tabBar.addEventListener('click', (e) => {
-        const clickedBtn = e.target.closest('.tab-btn');
-        if (clickedBtn && clickedBtn.id) {
-          activateTabById(clickedBtn.id);
-        }
-      }, true);
+    auditorBtn.addEventListener('click', () => switchToTab(auditorBtn, auditorContent));
+
+    const scannerTabBtn = shadowRoot.querySelector('#tab-btn-scanner');
+    const scannerTabContent = shadowRoot.querySelector('#tab-content-scanner');
+    if (scannerTabBtn && scannerTabContent) {
+      scannerTabBtn.addEventListener('click', () => switchToTab(scannerTabBtn, scannerTabContent));
+    }
+
+    const runsheetTabBtn = shadowRoot.querySelector('#tab-btn-runsheet');
+    const runsheetTabContent = shadowRoot.querySelector('#tab-content-runsheet');
+    if (runsheetTabBtn && runsheetTabContent) {
+      runsheetTabBtn.addEventListener('click', () => {
+        switchToTab(runsheetTabBtn, runsheetTabContent);
+        runsheetTabBtn.classList.add('rs-active');
+      });
     }
 
     const chk = shadowRoot.getElementById('auditor-alarm-chk');
@@ -582,11 +403,10 @@ window.KOT_AuditorModule = (function () {
     if (counter) counter.textContent = `${auditorFoundSet.size}/${auditorTargetSet.size} Detected`;
     if (input && document.activeElement !== input) input.value = Array.from(auditorTargetSet).join('\n');
     if (foundList) foundList.innerHTML = renderFoundList();
-    if (deviceInfoEl) deviceInfoEl.innerHTML = `ID: <b>${DEVICE_ID}</b> (${deviceLabel})`;
-    if (captureBadge) {
-      captureBadge.style.background = isAuditorCaptureEnabled ? '#dcfce7' : '#fef3c7';
-      captureBadge.style.color = isAuditorCaptureEnabled ? '#15803d' : '#b45309';
-      captureBadge.textContent = `CAPTURE: ${isAuditorCaptureEnabled ? 'ON' : 'PAUSED'}`;
+    if (remoteIndicator) {
+      remoteIndicator.style.background = globalRemoteAlarmActive ? '#dcfce7' : '#fee2e2';
+      remoteIndicator.style.color = globalRemoteAlarmActive ? '#15803d' : '#b91c1c';
+      remoteIndicator.textContent = `CLOUD: ${globalRemoteAlarmActive ? 'ON' : 'OFF'}`;
     }
   }
 

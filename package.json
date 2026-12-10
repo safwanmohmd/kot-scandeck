@@ -1,0 +1,25 @@
+{
+  "name": "barcode-auto-scanner",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/safwanmohmd/kot-scandeck.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/safwanmohmd/kot-scandeck/issues"
+  },
+  "homepage": "https://github.com/safwanmohmd/kot-scandeck#readme",
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "javascript-obfuscator": "^5.12.0"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "KOT-ScanDeck",
+  "version": "5.5",
+  "permissions": [
+    "tabs",
+    "storage",
+    "scripting",
+    "clipboardRead"
+  ],
+  "host_permissions": [
+    "https://*.supabase.co/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "alarm.mp3",
+        "cpd_alarm.mp3"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "bundle.js"
+      ],
+      "run_at": "document_end"
+    }
+  ]
+}
